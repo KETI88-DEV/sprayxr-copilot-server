@@ -129,7 +129,7 @@ def test_sequence_alerts_match_the_public_anomaly_stream(tmp_path: Path) -> None
     # 공개 SSE message 도 같은 한국어 방향 이름이다(4차 결정: 사람이 읽는 문장에 영어 열쇠를 싣지 않는다).
     sse = {e.sequence_id: e.payload["message"] for e in broadcaster.since("S-1", last_event_id=0)
            if e.anomaly_type == "direction_deviation"}
-    assert sse["SEQ-001"] == "1구역: 수평 도포 권장. 도막 완료 미확인, 이동 전 확인 필요."
+    assert sse["SEQ-001"] == "1구역: 수평 도포 권장. 이동 전 도막 자료 확인 필요."
     assert "horizontal" not in sse["SEQ-001"]
     assert by_id["SEQ-003"]["message"] == "전문가 권장 Zone 순서 확인 바람."   # 남은 Zone이 없어 추천이 없다
     assert all(a["basis"] == "sequence" and a["zone_id"] == "1" and a["map_num"] == "1" for a in viewer["alerts"])
