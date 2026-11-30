@@ -276,9 +276,9 @@ npm test
 
 ### 릴리스 만드는 순서
 
-1. 운영 점유와 다른 작업자의 버전 예약을 확인하고 사용할 버전을 예약합니다. `main`에서 `trainer/demo_api/__init__.py`와 `CHANGELOG.md`를 같은 버전으로 맞추고 관련 검사를 마칩니다. 운영 반영 전에는 운영 검증 완료로 기록하지 않습니다.
+1. 운영 점유와 다른 작업자의 버전 예약을 확인하고 사용할 버전을 예약합니다. `main`의 `trainer/demo_api/__init__.py`를 예약 버전으로 맞추고 관련 검사를 마칩니다. 변경 이력을 공개할 릴리스는 `CHANGELOG.md`에도 같은 버전의 내용을 작성합니다. 운영 반영 전에는 운영 검증 완료로 기록하지 않습니다.
 2. 새 운영 모듈·데이터가 빠지지 않도록 `deploy/release/release_files.txt`를 검토합니다. 게시할 `main` 커밋의 정확한 40자리 SHA를 고정하고, 해당 소스와 allowlist·배포 PC용 README로 구성한 **배포 트리 전체**를 컨테이너에서 import 검사합니다. 검사한 트리 SHA를 기록합니다.
-3. 저장소의 **Actions → Publish release → Run workflow**에서 `main`의 수동 워크플로를 실행합니다. `source_sha`에는 검증한 원본 커밋, `tag`에는 예약한 `vX.Y.Z`, `expected_release_tree`에는 실제 컨테이너에서 import 검사한 트리 SHA를 입력합니다. `make_latest`는 이 버전을 최신 안정 릴리스로 지정할 때 선택합니다.
+3. 저장소의 **Actions → Publish release → Run workflow**에서 `main`의 수동 워크플로를 실행합니다. `source_sha`에는 검증한 원본 커밋, `tag`에는 예약한 `vX.Y.Z`, `expected_release_tree`에는 실제 컨테이너에서 import 검사한 트리 SHA를 입력합니다. `make_latest`는 이 버전을 최신 안정 릴리스로 지정할 때 선택합니다. 변경 이력 게시 없이 배포할 때는 `include_update_notes`를 해제합니다. 해당 버전의 `CHANGELOG.md` 항목이 없어야 하며, GitHub 릴리스는 본문을 비워 게시합니다.
 4. 워크플로가 원본 버전과 배포 트리의 정확한 일치를 확인한 뒤 별도 `release` 이력과 **주석 태그(annotated tag)**를 게시합니다. 게시 결과는 Actions 요약과 **Releases**에서 확인합니다. `main`에 태그를 붙이거나 워크플로 파일을 수정하는 것만으로 자동 게시하지 않습니다.
 
 기존 태그를 재사용할 때도 주석 태그의 원본 `source_sha`와 검사한 배포 트리가 일치하는지 검증합니다. 태그를 이동하거나 덮어쓰지 않습니다. 소스 릴리스 게시와 운영 서버 배포는 별도 절차이며, 태그를 게시해도 운영 서버가 자동으로 재시작되지는 않습니다.

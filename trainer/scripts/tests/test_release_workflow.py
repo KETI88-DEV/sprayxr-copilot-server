@@ -60,6 +60,8 @@ elif args[:2] in (['release','create'],['release','edit']):
                 'published_at':'2026-11-17T00:00:00Z','draft':False,'prerelease':False}
         state.setdefault('releases',{})[tag]=answer
     else:answer=release(tag)
+    if '--notes-file' in args:
+        answer['body']=pathlib.Path(args[args.index('--notes-file')+1]).read_text()
     if '--latest=true' in args or '--latest' in args:state['latest']=tag
 else:fail('unsupported gh command: '+repr(args))
 save();print(json.dumps(answer))
@@ -141,7 +143,8 @@ class ReleaseCase:
         self.git("checkout", "-q", "--detach", self.source, cwd=checkout)
         environment = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "PYTHONPATH": str(checkout), "SOURCE_SHA": self.source, "RELEASE_TAG": TAG,
-            "EXPECTED_RELEASE_TREE": self.expected, "MAKE_LATEST": "true", "GH_REPO": "local/sprayxr",
+            "EXPECTED_RELEASE_TREE": self.expected, "MAKE_LATEST": "true", "INCLUDE_UPDATE_NOTES": "true",
+            "GH_REPO": "local/sprayxr",
             "FAKE_GH_STATE": str(self.state_path), "FAKE_ORIGIN": str(self.origin),
             "RUNNER_TEMP": str(run), "GITHUB_ENV": str(run / "env"),
             "GITHUB_STEP_SUMMARY": str(run / "summary"), "GITHUB_RUN_ID": str(self.runs),
@@ -184,9 +187,27 @@ def test_fresh_workflow_publishes_exact_independent_tree_and_annotated_tag(case)
     assert set(case.git("ls-tree", "-r", "--name-only", commit, bare=True).splitlines()) == {
         VERSION_FILE, "trainer/demo_api/service.py", "README.md"}
     assert case.state["latest"] == TAG
+    assert case.state["releases"][TAG]["body"] == "Release workflow test.\n"
     receipt = json.loads(case.git("notes", "--ref=refs/notes/releases/" + TAG, "show", commit, bare=True))
     assert receipt["source_main_commit"] == case.source
     assert receipt["release_tree"] == case.expected
+
+
+def test_release_without_update_notes_still_publishes_and_verifies(case):
+    case.write("CHANGELOG.md", "# Changes\n\n## [3.8.9]\n\nPrevious changes.\n")
+    case.git("add", "CHANGELOG.md")
+    case.git("commit", "-q", "-m", "source without a new update note")
+    case.git("push", "-q", "origin", "main")
+    case.source = case.git("rev-parse", "HEAD")
+    assert case.run().returncode != 0
+    assert case.ref("refs/heads/release") == case.previous
+    result = case.run(INCLUDE_UPDATE_NOTES="false")
+    assert result.returncode == 0, result.output
+    commit = case.ref(TAG + "^{commit}")
+    assert case.ref("refs/heads/release") == commit
+    assert case.ref(commit + "^{tree}") == case.expected
+    assert case.state["releases"][TAG]["body"] == ""
+    assert case.state["latest"] == TAG
 
 
 def test_workflow_resumes_after_atomic_push_and_temporary_publication_failure(case):

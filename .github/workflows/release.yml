@@ -19,6 +19,10 @@ on:
         description: '이 버전을 최신 안정 릴리스로 지정'
         default: true
         type: boolean
+      include_update_notes:
+        description: 'CHANGELOG 항목을 GitHub 릴리스 본문에 게시'
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -35,6 +39,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag }}
       EXPECTED_RELEASE_TREE: ${{ inputs.expected_release_tree }}
       MAKE_LATEST: ${{ inputs.make_latest && 'true' || 'false' }}
+      INCLUDE_UPDATE_NOTES: ${{ inputs.include_update_notes && 'true' || 'false' }}
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Validate the explicit release request
@@ -82,7 +87,11 @@ jobs:
             echo "RESUME_RELEASE=false" >> "$GITHUB_ENV"
           fi
           python3 -m trainer.scripts.version_tag_check
-          python3 -m trainer.scripts.release_notes --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release.md"
+          notes_args=()
+          if [ "$INCLUDE_UPDATE_NOTES" = false ]; then
+            notes_args+=(--omit-update-notes)
+          fi
+          python3 -m trainer.scripts.release_notes --tag "$RELEASE_TAG" --output "$RUNNER_TEMP/release.md" "${notes_args[@]}"
           echo "PREVIOUS_RELEASE=$(git rev-parse refs/remotes/origin/release)" >> "$GITHUB_ENV"
 
       - name: Build only the allowlisted deployment tree
@@ -145,6 +154,8 @@ jobs:
               raise SystemExit('Release branch/tag does not point to the verified deployment commit')
           if release['tag_name'] != os.environ['RELEASE_TAG'] or release['draft'] or release['prerelease'] or not release['published_at']:
               raise SystemExit('Expected a published stable release')
+          if os.environ['INCLUDE_UPDATE_NOTES'] == 'false' and (release.get('body') or '').strip():
+              raise SystemExit('Expected a release without update notes')
           if os.environ['MAKE_LATEST'] == 'true' and latest['id'] != release['id']:
               raise SystemExit('Release is not marked latest')
           receipt = {key: release[key] for key in ('id', 'tag_name', 'html_url', 'published_at')}
