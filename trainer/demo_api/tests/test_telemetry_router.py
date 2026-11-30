@@ -31,7 +31,9 @@ _DATA_KEYS = {
     "generated_at", "latency_ms", "sequence_data_ack",
     "coating_feedback", "sequence_feedback", "text_guide",
 }
-_ANALYZE_DATA_KEYS = _DATA_KEYS | {"guide", "coating_progress"}
+_ANALYZE_DATA_KEYS = _DATA_KEYS | {
+    "guide", "coating_progress", "speed_distance_feedback", "direction_feedback", "recommended_zone",
+}
 
 # 실물 샘플의 관절 표기: 소문자 키에 [x,y,z] 배열. 계약 예시의 {pos, rot} 형태도 받는다.
 _JOINTS = {"pelvis": [0.3716, 3.8185, 0.4379], "lefthand": [0.5772, 3.6674, 0.7986]}
@@ -227,7 +229,10 @@ def test_analyze_sequence_returns_current_zone_coating_progress() -> None:
         "coverage_percent": 50.0,
         "normal_band_percent": None,
         "overpaint_percent": 0.0,
+        "underpaint_percent": None,
+        "unpainted_percent": None,
         "next_zone_id": None,
+        "next_map_num": None,
         "message": "Zone 1을 추가 도장하세요.",
         "reason": None,
         "comparison_basis": "expert_reference",
@@ -304,6 +309,10 @@ def test_opposite_expert_guide_is_withheld_when_coating_adjustment_leads() -> No
 
     assert data["guide"]["speed"] == _WITHHELD
     assert data["guide"]["distance"]["status"] == "far"
+    assert data["speed_distance_feedback"] == {
+        "speed": {"available": True, "status": "slow", "reason": None},
+        "distance": {"available": True, "status": "far", "reason": None},
+    }
     assert [a["variable"] for a in data["coating_feedback"]["adjustments"]] == ["speed_mm_s", "distance_mm"]
     assert "이동 속도를 낮추는 쪽" in data["coating_feedback"]["message"]
 
@@ -765,7 +774,7 @@ def test_analyze_sequence_returns_feedback_and_publishes_the_same_anomaly() -> N
     ).json()["data"]
 
     assert data["sequence_feedback"] == {"analysis_status": "available", "reason_code": "zone_skipped"}
-    assert "현재 1구역" in data["text_guide"]
+    assert data["text_guide"] == "이동 전 도막 자료 확인 필요."
     assert "2번" not in data["text_guide"]
     events = bus.since("1_1001642_1", last_event_id=0)
     assert len(events) == 1

@@ -396,6 +396,31 @@ class SequenceGuide(StrictModel):
     distance: GuideItem
 
 
+class GuideAssessment(StrictModel):
+    """Comparison with the expert reference before choosing an action."""
+
+    status: SpeedGuideStatus | DistanceGuideStatus | None
+    available: bool
+    reason: str | None
+
+
+class SpeedDistanceFeedback(StrictModel):
+    speed: GuideAssessment
+    distance: GuideAssessment
+
+
+class DirectionFeedback(StrictModel):
+    status: Literal["ok", "deviation", "unavailable"]
+    observed_direction: str | None
+    expected_direction: str | None
+    reason_code: str | None
+
+
+class RecommendedZone(StrictModel):
+    zone_id: str
+    map_num: Annotated[int | None, Field(ge=1)]
+
+
 class CoatingProgress(StrictModel):
     """현재 Zone의 세션 누적 도막을 목표 두께와 비교한 진행 판정."""
 
@@ -407,7 +432,10 @@ class CoatingProgress(StrictModel):
     coverage_percent: Annotated[float | None, Field(ge=0, le=100)]
     normal_band_percent: Annotated[float | None, Field(ge=0, le=100)] = None
     overpaint_percent: Annotated[float | None, Field(ge=0, le=100)]
+    underpaint_percent: Annotated[float | None, Field(ge=0, le=100)] = None
+    unpainted_percent: Annotated[float | None, Field(ge=0, le=100)] = None
     next_zone_id: str | None
+    next_map_num: Annotated[int | None, Field(ge=1)] = None
     message: str | None
     reason: str | None
     comparison_basis: Literal["expert_reference", "session_target"] = "expert_reference"
@@ -441,11 +469,10 @@ class TelemetrySequenceData(StrictModel):
     coating_feedback: EngineFeedback
     sequence_feedback: EngineFeedback
     text_guide: str | None = Field(
-        description="시퀀스 분석의 실시간 안내. 60자 이내 한 줄 명사형으로 상태와 조치를 요약합니다. "
-                    "예: 보완 권장·이동 권장·확인 필요·분사 중지. 상세 근거는 coating_progress와 "
-                    "피드백 필드를 참고하세요. 분석하지 않는 업로드 경로나 안내 불가 상태는 null입니다.",
-        examples=["1구역 진행률 85% 이상 충족. 2구역으로 이동 권장.",
-                  "현재 1구역 도막 완료 미확인. 이동 전 도막 자료 확인 필요."],
+        description="시퀀스 분석의 실시간 행동 안내입니다. 60자 이내 한 줄로 표시합니다. "
+                    "진행률과 두께는 coating_progress와 coating_feedback에서 확인합니다. "
+                    "저장 전용 경로나 안내가 없는 경우에는 null입니다.",
+        examples=["2구역으로 이동 권장.", "이동 전 도막 자료 확인 필요."],
     )
 
 
@@ -460,6 +487,9 @@ class AnalyzeSequenceData(TelemetrySequenceData):
     coating_feedback: CoatingFeedback
     guide: SequenceGuide
     coating_progress: CoatingProgress
+    speed_distance_feedback: SpeedDistanceFeedback | None = None
+    direction_feedback: DirectionFeedback | None = None
+    recommended_zone: RecommendedZone | None = None
 
 
 class AnalyzeSequenceResponse(StrictModel):

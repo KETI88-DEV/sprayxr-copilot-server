@@ -13,6 +13,7 @@ import json
 import logging
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Final, Iterator, Literal, Protocol
 
@@ -34,6 +35,7 @@ from trainer.demo_api.telemetry_contracts import (
     CoatingProgress,
     EngineFeedback,
     GuideItem,
+    RecommendedZone,
     SequenceDataAck,
     SequenceGuide,
     TelemetrySequenceData,
@@ -152,7 +154,9 @@ _ALERT_ROW_KEYS: Final = (
 )
 
 
-def coating_alerts(row: dict[str, Any], *, next_zone_id: str | None = None) -> list[dict[str, Any]]:
+def coating_alerts(
+    row: dict[str, Any], *, next_zone_id: str | None = None, overpaint_percent: float | None = None,
+) -> list[dict[str, Any]]:
     """평가 행 → 도막 등급 알림(과도막은 지금 Zone, 저도막은 방금 떠난 Zone). 한 Zone에 세션당 종류별 1회다."""
     alerts: list[dict[str, Any]] = []
 
@@ -168,10 +172,13 @@ def coating_alerts(row: dict[str, Any], *, next_zone_id: str | None = None) -> l
 
     if row["grade"] == "above":
         gate_status = row.get("gate_status")
+        area = row.get("overpaint_percent") if overpaint_percent is None else overpaint_percent
         if gate_status == "complete":
             action = "추가 분사 중지."
             if next_zone_id is not None:
                 action += f" {next_zone_id}구역으로 이동하세요."
+        elif area is not None and 0 < area < coating_assessment.OVERPAINT_PAUSE_PERCENT:
+            action = "국부 과도막 확인 후 부족한 구간만 보완하세요."
         elif gate_status == "overpaint_risk":
             action = "잠시 분사를 멈추고 도막 분포를 확인한 뒤 부족한 구간만 보완하세요."
         else:
@@ -187,6 +194,21 @@ def coating_alerts(row: dict[str, Any], *, next_zone_id: str | None = None) -> l
             f"{coating_assessment.mean_text(left['thickness_um'], left['target_thickness_um'])}µm(하한 미만·저도막). "
             + action)
     return alerts
+
+
+def _recommended_zone(
+    query: AnalyzeSequenceRequest, decision: SequenceDecision | None, progress: CoatingProgress,
+) -> RecommendedZone | None:
+    if query.process_type == "spray":
+        if (progress.available and progress.zone_id == query.zone_id
+                and progress.status == "complete" and progress.recommendation == "move_next_zone"
+                and progress.next_zone_id is not None):
+            return RecommendedZone(zone_id=progress.next_zone_id, map_num=progress.next_map_num)
+    elif query.process_type == "blasting":
+        zone = getattr(decision, "recommended_zone_id", None)
+        if zone is not None:
+            return RecommendedZone(zone_id=zone, map_num=getattr(decision, "recommended_map_num", None))
+    return None
 
 
 def _now() -> str:
@@ -335,9 +357,15 @@ def create_telemetry_router(
                     coating_progress = coating_progress_engine.evaluate(query)
                 if decision is not None:
                     decision = gate_sequence_decision(query, decision, coating_progress)
+                speed_distance = guide.model_dump(mode="json", exclude={"speed": {"message"}, "distance": {"message"}})
+                direction = getattr(decision, "direction_feedback", None)
+                recommended_zone = _recommended_zone(query, decision, coating_progress)
                 guide, feedback_row = _reconcile_advice(guide, coating_progress.assessment)
                 cached = {
                     "guide": guide.model_dump(mode="json"),
+                    "speed_distance_feedback": speed_distance,
+                    "direction_feedback": asdict(direction) if direction is not None else None,
+                    "recommended_zone": recommended_zone.model_dump(mode="json") if recommended_zone is not None else None,
                     "coating_progress": coating_progress.model_dump(mode="json"),
                     "coating_feedback": _coating_feedback(coating_progress, feedback_row).model_dump(mode="json"),
                     "sequence_feedback": (decision.feedback.model_dump(mode="json") if decision else
@@ -359,7 +387,10 @@ def create_telemetry_router(
                         },
                     )
                 if broadcaster is not None and coating_progress.assessment is not None:
-                    for alert in coating_alerts(coating_progress.assessment, next_zone_id=coating_progress.next_zone_id):
+                    for alert in coating_alerts(
+                        coating_progress.assessment, next_zone_id=coating_progress.next_zone_id,
+                        overpaint_percent=coating_progress.overpaint_percent,
+                    ):
                         broadcaster.publish(session_id=query.session_id, sequence_id=query.sequence_id, **alert)
             common_data["coating_feedback"] = cached["coating_feedback"]
             common_data["sequence_feedback"] = cached["sequence_feedback"]
@@ -372,6 +403,9 @@ def create_telemetry_router(
                     **common_data,
                     guide=cached["guide"],
                     coating_progress=cached["coating_progress"],
+                    speed_distance_feedback=cached.get("speed_distance_feedback"),
+                    direction_feedback=cached.get("direction_feedback"),
+                    recommended_zone=cached.get("recommended_zone"),
                 ),
             )
         else:
@@ -444,7 +478,32 @@ def create_telemetry_router(
             "- `coating_progress`는 추가 도장, 다음 Zone 이동 또는 과도장에 따른 중단 여부를 안내합니다.\n"
             "- `coating_feedback`은 도막 등급, 두께 분포, 조절 후보를 제공합니다. "
             "`coating_feedback.adjustments`와 `guide`가 같은 변수에 대해 서로 다른 조절 방향을 제안하면, "
-            "해당 `guide` 항목은 `available=false`, `reason=coating_adjustment_priority`로 반환합니다."
+            "해당 `guide` 항목은 `available=false`, `reason=coating_adjustment_priority`로 반환합니다.\n"
+            f"- `text_guide`는 행동을 한 줄로 안내합니다. 미완료 구역의 일시 중지 문구는 "
+            f"공식 구역 면적 중 과도막이 {coating_assessment.OVERPAINT_PAUSE_PERCENT:g}% 이상일 때 표시합니다. "
+            "진행률, 미도장·저도막 면적은 `coating_progress`에서 가져옵니다. "
+            "구역 이동은 구조화된 진행 판정으로, 작업자에게 보여 줄 행동 문장은 `text_guide`로 표시하세요.\n\n"
+            "**화면 표시용 판정**\n\n"
+            "- `speed_distance_feedback`의 `speed.status`와 `distance.status`는 도막 조절 후보와 충돌해도 "
+            "전문가 기준 비교값을 제공합니다. 행동 문구에는 `guide`와 도막 안내를 사용하세요.\n"
+            "- `direction_feedback.status`는 `ok`(적정), `deviation`(이탈), `unavailable`(미판정)입니다. "
+            "`observed_direction`과 `expected_direction`은 실제·기준 방향이며 "
+            "`sequence_feedback.reason_code`에 순서 이탈이 표시될 때도 확인할 수 있습니다. "
+            "UV 궤적이 부족하거나 서로 다른 면에 걸치면 `direction_trace_unavailable`입니다.\n"
+            "- `recommended_zone`에서 권장 구역 번호(`zone_id`)와 면 번호(`map_num`)를 확인하세요. "
+            "스프레이는 현재 구역이 완료된 뒤의 이동 권장 구역이며, 블라스팅은 전문가 순서 기준의 다음 구역입니다. "
+            "권장 구역이 없으면 객체가 `null`입니다. 면을 확인할 수 없으면 `map_num`만 `null`입니다. "
+            "예: `{\"zone_id\":\"2\",\"map_num\":1}`.\n\n"
+            "**속도·거리 미판정 사유**\n\n"
+            "| `reason` | 의미 |\n"
+            "|---|---|\n"
+            "| `coating_adjustment_priority` | 도막 조절 후보와 충돌해 `guide`의 행동 안내를 보류했습니다. 비교 결과는 `speed_distance_feedback`을 확인하세요. |\n"
+            "| `reference_unavailable` | 해당 공정·학습모드·구역에 사용할 전문가 기준이 없습니다. |\n"
+            "| `reference_context_unavailable` | 요청의 공정 또는 학습모드에 대응하는 기준을 찾을 수 없습니다. |\n"
+            "| `reference_invalid` | 등록된 전문가 기준의 파일 또는 속도·거리 통계가 유효하지 않습니다. |\n"
+            "| `metric_unavailable` | 비교할 시퀀스 평균이나 프레임 측정값이 없습니다. |\n"
+            "| `invalid_units` | 같은 값을 두 단위로 보내거나 지원하지 않는 단위를 지정했습니다. |\n\n"
+            "이전 버전에서 저장한 시퀀스는 재호출 시 기존 분석 결과를 반환합니다. 신규 필드가 저장되지 않은 경우 `null`입니다."
         ),
     )
     async def analyze_sequence(query: AnalyzeSequenceRequest) -> JSONResponse:

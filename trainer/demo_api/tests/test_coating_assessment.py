@@ -64,6 +64,19 @@ def test_correction_follows_the_author_oracle() -> None:
     assert _zone(169.9, count=1)["grade"] == "below"
 
 
+def test_zone_area_partitions_measure_painted_below_the_lower_limit_separately_from_unpainted() -> None:
+    # The last pixel is outside the Zone. The two normal-boundary pixels are included.
+    surface = np.array([[0.0, 10.5, 11.0, 149.0, 150.0, 195.0, 196.0, 210.0, 220.0]])
+    mask = np.array([[True, True, True, True, True, True, True, True, False]])
+    result = ca.assess_zone(surface, mask, min_thickness_um=140.0, max_thickness_um=185.0)
+
+    assert result is not None
+    assert [result[key] for key in ("unpainted_percent", "underpaint_percent",
+                                    "normal_band_percent", "overpaint_percent")] == [25.0] * 4
+    assert result["coverage_percent"] == 50.0
+    assert result["gate_status"] == "needs_more"
+
+
 def test_missing_target_uses_160_and_says_so() -> None:
     default = _zone(171.0)
     assert (default["target_thickness_um"], default["target_basis"]) == (160.0, "default_target")

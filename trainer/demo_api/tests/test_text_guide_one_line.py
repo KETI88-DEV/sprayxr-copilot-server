@@ -15,14 +15,15 @@ from trainer.demo_api.tests.test_zone_completion_gate import analyze, request, t
 def _one_line(text: str | None) -> str:
     assert text and "\n" not in text and len(text) <= QUICK_LIMIT, text
     assert not re.search(r"(?:하세요|해주세요|해 주세요|바랍니다|입니다|하십시오)", text), text
+    assert "%" not in text and "µm" not in text, text
     return text
 
 
 @pytest.mark.parametrize(("req", "words", "absent"), [
-    (request(valid_count=85), ("1구역", "진행률 85%", "2구역으로 이동"), ()),
-    (request(valid_count=50), ("1구역", "진행률 50.0%", "보완"), ("다음", "이동하세요")),
-    (thin_mean(), ("1구역", "진행률 85%", "2구역으로 이동"), ("보완",)),
-    (request(value=300), ("1구역", "과도막", "진행률 85%", "추가 분사 중지", "2구역으로 이동"), ("일시 중지",)),
+    (request(valid_count=85), ("2구역으로 이동",), ("진행률",)),
+    (request(valid_count=50), ("보완",), ("다음", "이동")),
+    (thin_mean(), ("2구역으로 이동",), ("보완",)),
+    (request(value=300), ("추가 분사 중지", "2구역으로 이동"), ("일시 중지",)),
 ])
 def test_coating_guides_fit_one_line_and_keep_the_gate(tmp_path: Path, req, words, absent) -> None:
     text = _one_line(analyze(tmp_path, req)["text_guide"])
@@ -34,7 +35,7 @@ def test_unknown_gate_guide_fits_one_line_without_a_move(tmp_path: Path) -> None
     req = request()
     req.sequence_result.cur_sequence_heatmap = None
     text = _one_line(analyze(tmp_path, req)["text_guide"])
-    assert "현재 1구역" in text and "이동 전" in text and "다음" not in text
+    assert text == "이동 전 도막 자료 확인 필요."
 
 
 def _progress(status: str, *, coverage: float, over: float = 0.0, mean: float = 150.0,
@@ -80,7 +81,23 @@ def test_longest_zone_numbers_and_direction_still_fit(progress, direction) -> No
         else:
             assert "구역 완료" in text and "이동" not in text
     if progress is not None and progress.status == "needs_more" and progress.overpaint_percent:
-        assert "과도막 면적" in text and "일시 중지" in text and "부족한 곳만 보완" in text
+        assert "일시 중지" in text and "부족한 곳만 보완" in text
+
+
+@pytest.mark.parametrize(("overpaint_percent", "action"), [
+    (0.1, "국부 과도막 확인 후 부족한 곳만 보완."),
+    (4.999, "국부 과도막 확인 후 부족한 곳만 보완."),
+    (5.0, "분사 일시 중지·도막 확인 후 부족한 곳만 보완."),
+])
+def test_unfinished_zone_only_pauses_for_material_overpaint_share(overpaint_percent, action) -> None:
+    req = request().model_copy(update={"zone_id": "39"})
+    decision = SequenceDecision(EngineFeedback(analysis_status="available", reason_code=None), None)
+    progress = _progress("overpaint_risk", coverage=20, over=overpaint_percent, mean=290.0)
+
+    result = gate_sequence_decision(req, decision, progress)
+
+    assert _one_line(result.text_guide) == action
+    assert result.detail_guide == progress.message
 
 
 @pytest.mark.parametrize("mode", ["quick", "detailed"])

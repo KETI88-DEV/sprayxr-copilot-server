@@ -76,7 +76,7 @@ def test_sequence_unknown_gate_does_not_issue_a_move_in_its_brief_guide(tmp_path
     _record(store, body)
     decision = engine.evaluate(AnalyzeSequenceRequest.model_validate(body), store)
     assert decision.feedback.reason_code is not None
-    assert "현재 3구역" in decision.text_guide and "이동 전" in decision.text_guide
+    assert decision.text_guide == "이동 전 도막 자료 확인 필요."
     assert "다음" not in decision.text_guide
     assert len(decision.text_guide) <= 62
 

@@ -21,8 +21,9 @@ def test_mixed_thickness_counts_overpaint_area_toward_completion(tmp_path: Path)
     assert progress["zone_id"] == "1" and progress["next_zone_id"] == "2"
     assert data["coating_feedback"]["grade"] == "normal"
     for text in (data["text_guide"], progress["message"]):
-        assert "1구역" in text and "2구역" in text and "Zone" not in text
+        assert "2구역" in text and "Zone" not in text
         assert "분사 중지" not in text
+    assert data["text_guide"] == "2구역으로 이동 권장."
     assert "160~200µm" in progress["message"]
     assert "1구역" in data["coating_feedback"]["message"]
     assert len(data["text_guide"]) <= 60
@@ -42,8 +43,21 @@ def test_completed_guidance_uses_korean_zone_names_without_changing_machine_ids(
     assert progress["zone_id"] == "1" and progress["next_zone_id"] == "2"
     assert progress["status"] == "complete" and progress["recommendation"] == "move_next_zone"
     for text in (data["text_guide"], progress["message"]):
-        assert "1구역" in text and "2구역" in text
+        assert "2구역" in text
         assert "Zone" not in text
+    assert data["recommended_zone"] == {"zone_id": "2", "map_num": 1}
+    assert progress["next_map_num"] == 1
+
+
+def test_local_overpaint_does_not_request_a_pause_or_offer_a_move(tmp_path: Path) -> None:
+    data = analyze(tmp_path, request(value=300, valid_count=1))
+    progress = data["coating_progress"]
+    assert progress["overpaint_percent"] == pytest.approx(1)
+    assert progress["underpaint_percent"] == 0
+    assert progress["unpainted_percent"] == pytest.approx(99)
+    assert data["recommended_zone"] is None
+    assert "국부 과도막" in data["text_guide"] and "보완" in data["text_guide"]
+    assert all(text not in data["text_guide"] for text in ("진행률", "%", "중지", "이동"))
 
 
 def test_session_start_names_the_registered_zone_in_korean_without_changing_ids() -> None:

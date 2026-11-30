@@ -5,6 +5,17 @@
     {
       "published_at": null,
       "date_source": "개발 변경 이력 날짜 · 운영 반영 여부는 서버 버전으로 확인",
+      "url": "https://github.com/KETI88-DEV/sprayxr-copilot-server/releases/tag/v3.15.21",
+      "body": "- 시퀀스 분석에 속도·이격거리 판정과 도포 방향 판정을 별도 필드로 제공합니다.\\n- 다음 권장 구역의 번호와 면 번호를 구조화해 반환합니다.\\n- 공식 구역의 저도막·미도장 면적 비율을 추가했습니다. 행동 안내의 진행률 수치를 정리했고, 미완료 구역의 과도막 면적이 5% 이상일 때 일시 중지를 안내합니다.\\n- Swagger API 문서에 판정 불가 사유와 클라이언트 표시 방법을 추가했습니다.",
+      "ui_changes": ["API 문서 · 시퀀스 분석 화면 표시 필드와 미판정 사유"],
+      "source": "변경 이력",
+      "date": "2026-11-30",
+      "title": "시퀀스 판정 및 도막 행동 안내 개선",
+      "version": "v3.15.21"
+    },
+    {
+      "published_at": null,
+      "date_source": "개발 변경 이력 날짜 · 운영 반영 여부는 서버 버전으로 확인",
       "url": "https://github.com/KETI88-DEV/sprayxr-copilot-server/releases/tag/v3.15.20",
       "body": "- 연동 설명과 입력 파라미터를 의미별 문단·목록으로 정리했습니다.\n- 입력과 출력에서 필수 여부를 타입 오른쪽 열에 표시합니다.\n- 응답 예시에 Swagger 기본 Example Value 코드 서식을 적용했습니다.",
       "ui_changes": ["API 문서 · 설명과 표의 가독성 및 코드 예시 서식 개선"],

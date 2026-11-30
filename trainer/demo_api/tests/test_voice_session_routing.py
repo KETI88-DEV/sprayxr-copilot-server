@@ -140,10 +140,10 @@ def test_next_zone_skips_zones_already_painted_in_the_session():
     from trainer.demo_api.coating_progress import CoatingProgressEngine
     profile = {"aggregate": {"macro_orders": [{"order": [{"zone_id": z} for z in ("7", "4", "8", "5", "6")]}]}}
     pick = CoatingProgressEngine._next_zone
-    assert pick(profile, 1, "4") == "8"
-    assert pick(profile, 1, "4", {"8", "7"}) == "5"
-    assert pick(profile, 1, "6", {"4"}) == "7"  # 끝 구역이면 앞에서 아직 안 칠한 구역
-    assert pick(profile, 1, "5", {"7", "4", "8", "6"}) is None
+    assert pick(profile, 1, "4") == ("8", None)
+    assert pick(profile, 1, "4", {"8", "7"}) == ("5", None)
+    assert pick(profile, 1, "6", {"4"}) == ("7", None)  # 끝 구역이면 앞에서 아직 안 칠한 구역
+    assert pick(profile, 1, "5", {"7", "4", "8", "6"}) == (None, None)
 
 
 def test_overcoated_zone_is_complete_and_sends_the_trainee_on(tmp_path: Path):

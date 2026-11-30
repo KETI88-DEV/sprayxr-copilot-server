@@ -40,17 +40,20 @@ def _engine(root: Path) -> CoatingProgressEngine:
     return CoatingProgressEngine(root, zone_reference_root=root / "fixture_official")
 
 
-def _profile(root: Path) -> None:
+def _profile(root: Path, *, next_map_num: int | None = 1, atlas_size: int = 4) -> None:
     official = root / "fixture_official"
     (official / "color").mkdir(parents=True)
     (official / "palette.csv").write_text("zone_id,hex,r,g,b\n1,#FF0000,255,0,0\n", encoding="utf-8")
     (official / "scenario_map.csv").write_text("scenario_id,model_key,note\n3,Learn03,test\n", encoding="utf-8")
     (official / "zone_rects.csv").write_text(
         "model_key,map_num,zone_id,rect_x,rect_y,rect_w,rect_h,px_x,px_y,px_w,px_h,u_min,v_min,u_max,v_max,area_percent\n"
-        "Learn03,01,1,0,0,1,1,0,0,4,4,0,0,1,1,100\n", encoding="utf-8")
-    Image.new("RGB", (4, 4), (255, 0, 0)).save(official / "color/Learn03_01.png")
+        f"Learn03,01,1,0,0,1,1,0,0,{atlas_size},{atlas_size},0,0,1,1,100\n", encoding="utf-8")
+    Image.new("RGB", (atlas_size, atlas_size), (255, 0, 0)).save(official / "color/Learn03_01.png")
     target = root / "generated" / "profiles" / "spray" / "learning"
     target.mkdir(parents=True)
+    next_step: dict[str, int | str] = {"zone_id": "2"}
+    if next_map_num is not None:
+        next_step["map_num"] = next_map_num
     (target / "mode_03.json").write_text(
         json.dumps(
             {
@@ -61,8 +64,8 @@ def _profile(root: Path) -> None:
                             "zone_id": "1",
                             "coating": {
                                 "analysis_status": "available",
-                                "atlas_width": 4,
-                                "atlas_height": 4,
+                                "atlas_width": atlas_size,
+                                "atlas_height": atlas_size,
                                 "grid_size": 2,
                                 "cells": {
                                     "0:0": {"q1_um": 100.0, "median_um": 110.0, "q3_um": 120.0},
@@ -77,7 +80,7 @@ def _profile(root: Path) -> None:
                         {
                             "order": [
                                 {"map_num": 1, "zone_id": "1"},
-                                {"map_num": 1, "zone_id": "2"},
+                                next_step,
                             ],
                             "session_count": 2,
                             "fraction": 1.0,
@@ -123,6 +126,59 @@ def test_cumulative_maps_replace_previous_absolute_thickness_instead_of_adding(t
     assert third.recommendation == "move_next_zone"
     assert third.next_zone_id == "2"
     assert third.completion_percent == pytest.approx(100.0, abs=0.2)
+
+
+@pytest.mark.parametrize("next_map_num", [3, None])
+def test_progress_names_the_recommended_surface_only_when_the_reference_step_does(
+    tmp_path: Path, next_map_num: int | None,
+) -> None:
+    _profile(tmp_path, next_map_num=next_map_num)
+    result = _engine(tmp_path).evaluate(_request(sequence_id="SEQ-001", thickness_um=171.0))
+
+    assert (result.status, result.next_zone_id, result.next_map_num) == ("complete", "2", next_map_num)
+
+
+def test_progress_reports_underpaint_and_unpainted_shares_over_the_whole_zone(tmp_path: Path) -> None:
+    _profile(tmp_path)
+    image = Image.new("RGBA", (4, 3))
+    for row, raw_um in enumerate((90.0, 171.0, 300.0)):
+        image.paste(_rg_for_um(raw_um), (0, row, 4, row + 1))
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    request = _request(sequence_id="SEQ-001", thickness_um=90.0)
+    crop = request.sequence_result.cur_sequence_heatmap[0]
+    crop.height = crop.img_height = 3
+    crop.data = base64.b64encode(stream.getvalue()).decode("ascii")
+
+    result = _engine(tmp_path).evaluate(request)
+
+    assert result.status == "needs_more"
+    assert result.underpaint_percent == 25.0
+    assert result.unpainted_percent == 25.0
+    assert result.normal_band_percent == 25.0
+    assert result.overpaint_percent == 25.0
+
+
+@pytest.mark.parametrize("painted_pixels, pause", [(1, False), (2, True)])
+def test_progress_only_suggests_a_pause_above_the_area_threshold(
+    tmp_path: Path, painted_pixels: int, pause: bool,
+) -> None:
+    _profile(tmp_path, atlas_size=5)
+    image = Image.new("RGBA", (4, 4))
+    for x in range(painted_pixels):
+        image.putpixel((x, 0), _rg_for_um(300.0))
+    stream = io.BytesIO()
+    image.save(stream, format="PNG")
+    request = _request(sequence_id="SEQ-001", thickness_um=300.0)
+    request.sequence_result.cur_sequence_heatmap[0].data = base64.b64encode(stream.getvalue()).decode("ascii")
+
+    result = _engine(tmp_path).evaluate(request)
+
+    assert result.status == "overpaint_risk"
+    assert result.recommendation == "stop_current_zone"
+    assert result.overpaint_percent == painted_pixels * 4.0
+    assert ("잠시 분사를 멈추고" in result.message) is pause
+    assert ("국부 과도막" in result.message) is not pause
 
 
 def _subsample_crop(request: AnalyzeSequenceRequest, size: tuple[int, int]) -> None:

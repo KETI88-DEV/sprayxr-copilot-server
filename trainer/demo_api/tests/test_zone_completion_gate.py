@@ -153,7 +153,7 @@ def test_spray_sequence_engine_without_completion_evidence_never_recommends_next
                  frames=0, received_at="now", body=req.model_dump_json())
     decision = SequenceAnalysisEngine(tmp_path).evaluate(req, store)
     assert "다음" not in (decision.text_guide or "")
-    assert "현재" in decision.text_guide
+    assert decision.text_guide == "이동 전 도막 자료 확인 필요."
 
 
 def test_analyze_sequence_and_sse_use_same_gate_for_order_deviation(tmp_path: Path) -> None:

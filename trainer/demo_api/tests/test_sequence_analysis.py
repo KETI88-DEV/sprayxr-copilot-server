@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from trainer.demo_api.sequence_analysis import (
     SequenceAnalysisEngine,
     expert_reference_flows,
@@ -73,11 +75,108 @@ def test_repaint_in_the_current_zone_is_normal_but_skipping_a_zone_is_anomaly(tm
     assert decision.feedback.reason_code == "zone_skipped"
     assert decision.anomaly_type == "sequence_order_deviation"
     assert "다음" not in decision.text_guide
-    assert "현재 3구역" in decision.text_guide
+    assert decision.text_guide == "이동 전 도막 자료 확인 필요."
 
     retried_first = engine.evaluate(AnalyzeSequenceRequest.model_validate(first), store)
     assert retried_first.feedback.reason_code is None
     assert retried_first.anomaly_type is None
+
+
+@pytest.mark.parametrize(("vertical", "status", "observed", "reason"), [
+    (False, "ok", "horizontal", None),
+    (True, "deviation", "vertical", "direction_deviation"),
+])
+def test_direction_feedback_survives_order_reason_and_coating_gate(
+    tmp_path: Path, vertical: bool, status: str, observed: str, reason: str | None,
+) -> None:
+    _profile(tmp_path)
+    store = SequenceStore(":memory:")
+    body = _body("SEQ-001", "3", vertical=vertical)
+    _record(store, body)
+
+    decision = SequenceAnalysisEngine(tmp_path).evaluate(AnalyzeSequenceRequest.model_validate(body), store)
+
+    assert decision.feedback.reason_code == "zone_skipped"
+    assert decision.anomaly_type == "sequence_order_deviation"
+    direction = decision.direction_feedback
+    assert direction is not None
+    assert (direction.status, direction.observed_direction, direction.expected_direction, direction.reason_code) == (
+        status, observed, "horizontal", reason,
+    )
+
+
+def test_missing_direction_trace_reports_reference_and_unavailability(tmp_path: Path) -> None:
+    _profile(tmp_path)
+    store = SequenceStore(":memory:")
+    body = _body("SEQ-001", "1")
+    body["sequence_info"] = body["sequence_info"][:1]
+    _record(store, body)
+
+    decision = SequenceAnalysisEngine(tmp_path).evaluate(AnalyzeSequenceRequest.model_validate(body), store)
+
+    direction = decision.direction_feedback
+    assert direction is not None
+    assert (direction.status, direction.observed_direction, direction.expected_direction, direction.reason_code) == (
+        "unavailable", None, "horizontal", "direction_trace_unavailable",
+    )
+
+
+def test_different_texture_faces_do_not_form_a_direction_trace(tmp_path: Path) -> None:
+    _profile(tmp_path)
+    store = SequenceStore(":memory:")
+    body = _body("SEQ-001", "1")
+    body["sequence_info"][-1]["gun_metrics"]["raytexmapnum"] = 2
+    _record(store, body)
+
+    decision = SequenceAnalysisEngine(tmp_path).evaluate(AnalyzeSequenceRequest.model_validate(body), store)
+
+    direction = decision.direction_feedback
+    assert direction is not None
+    assert (direction.status, direction.observed_direction, direction.reason_code) == (
+        "unavailable", None, "direction_trace_unavailable",
+    )
+    assert decision.anomaly_type is None
+
+
+def test_direction_can_be_observed_without_a_reference(tmp_path: Path) -> None:
+    store = SequenceStore(":memory:")
+    body = _body("SEQ-001", "1")
+    _record(store, body)
+
+    decision = SequenceAnalysisEngine(tmp_path).evaluate(AnalyzeSequenceRequest.model_validate(body), store)
+
+    assert decision.feedback.analysis_status == "not_available"
+    direction = decision.direction_feedback
+    assert direction is not None
+    assert (direction.status, direction.observed_direction, direction.expected_direction, direction.reason_code) == (
+        "unavailable", "horizontal", None, "direction_reference_unavailable",
+    )
+
+
+@pytest.mark.parametrize(("alternate_map", "expected_map"), [(3, 3), (2, None)])
+def test_blasting_recommendation_requires_an_unambiguous_explicit_map(
+    tmp_path: Path, alternate_map: int, expected_map: int | None,
+) -> None:
+    _profile(tmp_path)
+    source = tmp_path / "generated" / "profiles" / "spray" / "learning" / "mode_03.json"
+    profile = json.loads(source.read_text(encoding="utf-8"))
+    orders = profile["aggregate"]["macro_orders"]
+    orders[0]["order"][1]["map_num"] = 3
+    alternate_order = [dict(step) for step in orders[0]["order"]]
+    alternate_order[1]["map_num"] = alternate_map
+    orders.append({"order": alternate_order, "session_count": 1})
+    target = tmp_path / "generated" / "profiles" / "blasting" / "learning" / "mode_03.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(profile), encoding="utf-8")
+    store = SequenceStore(":memory:")
+    body = _body("SEQ-001", "1")
+    body["sequence_setting"]["tool_type"] = "blasting_gun"
+    _record(store, body)
+
+    decision = SequenceAnalysisEngine(tmp_path).evaluate(AnalyzeSequenceRequest.model_validate(body), store)
+
+    assert decision.recommended_zone_id == "2"
+    assert decision.recommended_map_num == expected_map
 
 
 def test_report_keeps_order_and_direction_scores_separate(tmp_path: Path) -> None:
@@ -149,7 +248,7 @@ def test_off_order_trainee_gets_the_next_zone_by_expert_transitions(tmp_path: Pa
 
     assert decision.feedback.reason_code is not None  # 판정은 여전히 권장 순서 이탈
     assert "다음" not in decision.text_guide
-    assert "현재 3구역" in decision.text_guide
+    assert decision.text_guide == "이동 전 도막 자료 확인 필요."
 
 
 def test_reference_flows_ignore_legacy_all_worker_override_and_expand_sessions() -> None:
