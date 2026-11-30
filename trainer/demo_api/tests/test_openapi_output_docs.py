@@ -104,6 +104,26 @@ def test_nullable_status_unions_explain_all_allowed_progress_and_guide_values(sc
     assert "160~200µm" in fields and "85%" in fields
 
 
+def test_analyze_sequence_documents_missing_references_and_withheld_guides(schema):
+    operation = _operation(schema, "/api/v1/copilot/analyze-sequence")
+    integration, output = operation["description"].split("### 출력 파라미터", 1)
+    fields = output.split("### 응답 예시", 1)[0]
+    assert "`SUCCESS`" in integration and "`available`" in integration
+    assert "`data.coating_progress.reason`" in integration
+    assert "`data.coating_feedback.reason_code`" in integration
+    example = operation["responses"]["200"]["content"]["application/json"]["example"]["data"]
+    for metric, low, high in (("speed", "slow", "fast"), ("distance", "near", "far")):
+        for group in ("guide", "speed_distance_feedback"):
+            reason = next(line for line in fields.splitlines() if f"data.{group}.{metric}.reason(" in line)
+            assert "`reference_unavailable`" in reason
+            assert ("`coating_adjustment_priority`" in reason) == (group == "guide")
+            status = next(line for line in fields.splitlines() if f"data.{group}.{metric}.status(" in line)
+            assert all(f"`{value}`" in status for value in (low, "ok", high, "null"))
+        missing = {"available": False, "status": None, "reason": "reference_unavailable"}
+        assert example["guide"][metric] == {**missing, "message": None}
+        assert example["speed_distance_feedback"][metric] == missing
+
+
 def test_expert_percentages_use_valid_reference_cells_and_never_the_target_area_gate(schema):
     report = _operation(schema, "/api/v1/reports/{report_id}", "get")["description"]
     fields = report.split("### 출력 파라미터", 1)[1].split("### 응답 예시", 1)[0]
