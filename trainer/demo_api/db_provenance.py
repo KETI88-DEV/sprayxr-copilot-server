@@ -8,9 +8,73 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, IPvAnyAddress, TypeAdapter, field_validator
+
 from trainer.demo_api.request_provenance import caller_label, valid_ip
+from trainer.demo_api.sequence_store import SequenceStore
+
+
+class _TrainingSite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ip: IPvAnyAddress
+    label: str = Field(min_length=1, max_length=80)
+    from_at: AwareDatetime | None = None
+    until_at: AwareDatetime | None = None
+
+    @field_validator("label")
+    @classmethod
+    def plain_label(cls, value: str) -> str:
+        if not value.strip() or not value.isprintable():
+            raise ValueError("expected a printable site label")
+        return value.strip()
+
+
+_SITE_RULES = TypeAdapter(list[_TrainingSite])
+
+
+def load_training_sites() -> dict[str, _TrainingSite]:
+    """Read the optional per-server rules beside the session database."""
+    path = Path(SequenceStore._default_path()).with_name("training_session_sites.json")
+    try:
+        if not path.is_file():
+            return {}
+        with path.open("rb") as source:
+            contents = source.read(32_769)
+        if len(contents) > 32_768:
+            return {}
+        sites = _SITE_RULES.validate_json(contents)
+        rules = {str(site.ip): site for site in sites}
+        if len(rules) != len(sites) or any(
+            site.from_at is not None and site.until_at is not None and site.from_at >= site.until_at
+            for site in sites
+        ):
+            return {}
+        return rules
+    except (OSError, ValueError):
+        return {}
+
+
+def training_site_label(provenance: dict, rules: dict[str, _TrainingSite]) -> str | None:
+    if not rules or provenance.get("caller_source") != "simulator-api":
+        return None
+    site = rules.get(provenance["client_ip"])
+    if site is None:
+        return "미확인"
+    if site.from_at is not None or site.until_at is not None:
+        try:
+            called_at = datetime.fromisoformat(str(provenance.get("received_at")).replace("Z", "+00:00"))
+        except ValueError:
+            return "미확인"
+        if called_at.tzinfo is None:
+            called_at = called_at.replace(tzinfo=timezone.utc)
+        if (site.from_at is not None and called_at < site.from_at) or (site.until_at is not None and called_at >= site.until_at):
+            return "미확인"
+    return f"{site.label} (추정)"
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -35,7 +99,8 @@ def _result(status: str, call: dict | None = None, *, evidence: str = "") -> dic
     missing = "해당 없음" if status == "file" else "알 수 없음" if status == "ambiguous" else "미기록"
     return {"status": status, "client_ip": valid_ip(call.get("client_ip")) or missing,
             "caller_label": caller_label(call) if call else ("파일 수집" if status == "file" else missing),
-            "call_id": call.get("id"), "evidence": evidence,
+            "call_id": call.get("id"), "evidence": evidence, "caller_source": call.get("caller_source"),
+            "received_at": call.get("received_at"),
             "source_evidence": call.get("source_evidence"),
             "caller_origin": call.get("caller_origin"), "caller_referer": call.get("caller_referer")}
 
@@ -87,7 +152,7 @@ def record_provenance(conn: sqlite3.Connection, table: str, row: Any) -> dict:
         params.append(data["sequence_id"])
     payloads = table in {"query_turns", "completions"}
     # Sequence bodies can be megabytes; list/detail provenance never needs them.
-    projected = [name for name in ("id", "client_ip", "caller_source", "source", "path", "source_evidence", "caller_origin", "caller_referer") if name in columns]
+    projected = [name for name in ("id", "client_ip", "caller_source", "source", "path", "source_evidence", "caller_origin", "caller_referer", "received_at") if name in columns]
     if payloads:
         if not {"request_json", "response_json"} <= columns:
             return _result("unknown")

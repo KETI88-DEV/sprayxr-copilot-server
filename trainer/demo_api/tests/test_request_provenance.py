@@ -144,6 +144,29 @@ def test_read_only_surfaces_show_caller_and_session_creation_provenance(viewer):
     assert {item["label"]: item["value"] for item in detail["meta"]}["호출 IP"] == "192.0.2.31"
 
 
+def test_training_session_site_uses_start_ip_and_each_call_uses_its_own_ip(viewer):
+    client, path = viewer
+    path.with_name("training_session_sites.json").write_text(json.dumps([
+        {"ip": "192.0.2.31", "label": "TSB"},
+        {"ip": "203.0.113.9", "label": "Geoje", "from_at": "2026-11-06T00:00:00Z",
+         "until_at": "2026-11-07T00:00:00Z"},
+    ]), encoding="utf-8")
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE api_calls SET caller_source='simulator-api' WHERE id IN (1,2,4)")
+        conn.execute("UPDATE api_calls SET client_ip='203.0.113.9' WHERE id IN (2,4)")
+        conn.execute("UPDATE api_calls SET received_at='2026-11-07T00:00:00Z' WHERE id=4")
+
+    listing = client.get("/admin/sessions", params={"q": "S"}).text
+    assert "TSB (추정)" in listing and "Geoje (추정)" not in listing
+    detail = client.get("/admin/sessions/view", params={"session_id": "S"}).text
+    assert "<dt>생성 호출 접속처</dt><dd>TSB (추정)</dd>" in detail
+    assert "IP 203.0.113.9 · Geoje (추정)" in detail
+    assert "IP 203.0.113.9 · 미확인" in detail
+    assert "3D VIEWER · IP 192.0.2.31 · TSB" not in detail
+    old = client.get("/admin/sessions/view", params={"session_id": "OLD"}).text
+    assert "TSB (추정)" not in old and "Geoje (추정)" not in old
+
+
 def test_retry_after_storage_does_not_relabel_creation_call(viewer):
     client, path = viewer
     store = ApiCallStore(str(path))
