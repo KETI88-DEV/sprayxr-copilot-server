@@ -8,7 +8,7 @@ import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 from trainer.demo_api import coating_assessment
 from trainer.demo_api.playback_direction import LABELS as DIRECTION_LABELS
@@ -27,6 +27,12 @@ ALGORITHM_VERSION = "sequence-reference-2.0"
 _NO_ZONE = {"", "-1", "0", "none", "null", "nan"}
 
 
+def _measured_macro_orders(profile: dict[str, Any]) -> Iterable[dict[str, Any]]:
+    for row in profile.get("aggregate", {}).get("macro_orders") or []:
+        if isinstance(row, dict) and row.get("source") != "expert_zone_orders":
+            yield row
+
+
 def expert_reference_flows(profile: dict[str, Any]) -> list[list[str]]:
     """Expand the foreman's measured macro orders into one flow per recorded run.
 
@@ -35,9 +41,7 @@ def expert_reference_flows(profile: dict[str, Any]) -> list[list[str]]:
     the measured expert runs retained in the remaining macro-order rows.
     """
     flows: list[list[str]] = []
-    for row in profile.get("aggregate", {}).get("macro_orders") or []:
-        if not isinstance(row, dict) or row.get("source") == "expert_zone_orders":
-            continue
+    for row in _measured_macro_orders(profile):
         flow = [
             str(item["zone_id"])
             for item in row.get("order") or []
@@ -126,6 +130,28 @@ def recommend_next(
     return next((zone for zone in flow if zone not in visited), None)
 
 
+def _recommended_map(profile: dict[str, Any], zone_id: str) -> int | None:
+    """Resolve the recommended Zone's face from explicit measured order steps."""
+    maps: set[int] = set()
+    for row in _measured_macro_orders(profile):
+        for step in row.get("order") or []:
+            if not isinstance(step, dict) or str(step.get("zone_id")) != zone_id:
+                continue
+            raw = str(step.get("map_num"))
+            if not raw.isdecimal() or int(raw) < 1:
+                return None
+            maps.add(int(raw))
+    return next(iter(maps)) if len(maps) == 1 else None
+
+
+@dataclass(frozen=True)
+class DirectionDecision:
+    status: Literal["ok", "deviation", "unavailable"]
+    observed_direction: str | None = None
+    expected_direction: str | None = None
+    reason_code: str | None = None
+
+
 @dataclass(frozen=True)
 class SequenceDecision:
     feedback: EngineFeedback
@@ -134,6 +160,9 @@ class SequenceDecision:
     direction_guide: str | None = None
     directions: tuple[str, str] | None = None   # 방향 이탈의 (기대, 관측) 열쇠. 게이트 전 판정(decide)에만 있고 뷰어 알림 값으로 쓴다
     detail_guide: str | None = None   # 게이트의 전체 문장(정상범위·면적 포함). 자세한 질의 답용, text_guide는 한 줄
+    direction_feedback: DirectionDecision | None = None
+    recommended_zone_id: str | None = None
+    recommended_map_num: int | None = None
 
 
 def _brief_direction(text: str) -> str:
@@ -153,46 +182,36 @@ def gate_sequence_decision(
     complete = (progress is not None and progress.available and progress.zone_id == request.zone_id
                 and progress.status == "complete" and progress.recommendation == "move_next_zone")
     known = progress if progress is not None and progress.available else None
-    state, action, brief = _coating_line(known, complete=complete)
-    # 시뮬레이터는 안내를 한 줄(60자)만 보여 준다. 방향 이탈이 있으면 방향 문장 + 짧은 도막 조치.
-    text = f"{_brief_direction(direction)} {brief}." if direction else f"{request.zone_id}구역 {state}. {action}."
-    if known is None and not direction:
-        text = f"현재 {text}"
+    action = _coating_line(known, complete=complete)
+    # 시뮬레이터는 진행률을 별도 표시하므로 여기서는 조치만 한 줄로 전달한다.
+    text = f"{_brief_direction(direction)} {action}." if direction else f"{action}."
     if len(text) > QUICK_LIMIT:
         logger.warning("text_guide_over_limit length=%d zone=%s", len(text), request.zone_id)
     detail = (known.message if known is not None else
               f"현재 {request.zone_id}구역 도막 완료 미확인. 이동 전 도막·공식 구역 자료를 확인하세요.")
     if direction:
         detail = f"{direction} {detail}"
-    return SequenceDecision(decision.feedback, text, decision.anomaly_type, direction, detail_guide=detail)
+    return SequenceDecision(
+        decision.feedback, text, decision.anomaly_type, direction, detail_guide=detail,
+        direction_feedback=getattr(decision, "direction_feedback", None),
+    )
 
 
-def _coating_line(progress: CoatingProgress | None, *, complete: bool) -> tuple[str, str, str]:
-    """한 줄 안내용 도막 문장 조각: (상태, 조치, 방향 문장 뒤에 붙일 짧은 꼴).
-
-    판정은 `coating_progress`가 정한 상태·진행률·next_zone_id를 그대로 쓰고 문장만 줄인다.
-    """
+def _coating_line(progress: CoatingProgress | None, *, complete: bool) -> str:
+    """도막 판정과 수치는 그대로 두고 실시간 한 줄에 필요한 조치만 고른다."""
     if progress is None:
-        return "도막 완료 미확인", "이동 전 도막 자료 확인 필요", "도막 완료 미확인, 이동 전 확인 필요"
-    mean = (progress.assessment or {}).get("thickness_um")
+        return "이동 전 도막 자료 확인 필요"
     if complete:
-        fulfilled = f"진행률 {coating_assessment.GATE_COMPLETION_PERCENT:g}% 이상 충족"
         move = f"{progress.next_zone_id}구역으로 이동 권장" if progress.next_zone_id else "구역 완료"
         if (progress.assessment or {}).get("grade") == "above":
-            action = f"추가 분사 중지, {move}"
-            return f"{fulfilled}(과도막)", action, f"과도막, {action}"
-        return fulfilled, move, f"진행률 충족, {move}"
-    pause = "분사 일시 중지·도막 확인 후 부족한 곳만 보완"
-    if progress.status == "overpaint_risk":
-        state = f"칠한 곳 평균 {mean:.0f}µm(과도막)" if mean is not None else "과도막"
-        return state, pause, f"과도막, {pause}"
-    completion = progress.completion_percent
-    state = f"진행률 {completion:.1f}%" if completion is not None else "진행률 미확인"
+            return f"추가 분사 중지, {move}"
+        return move
     over = progress.overpaint_percent or 0.0
+    if over >= coating_assessment.OVERPAINT_PAUSE_PERCENT:
+        return "분사 일시 중지·도막 확인 후 부족한 곳만 보완"
     if over > 0:
-        # 비율만으로 두꺼운 화소의 위치나 속도·거리 조절 방향을 추정하지 않는다.
-        return (f"{state}, 과도막 면적 {over:.1f}%", pause, f"과도막 면적 {over:.1f}%, {pause}")
-    return (state, "도막 분포 확인 후 보완 권장", f"{state}, 도막 분포 확인 후 보완 권장")
+        return "국부 과도막 확인 후 부족한 곳만 보완"
+    return "도막 분포 확인 후 보완 권장"
 
 
 def _zone_id(body: dict[str, Any]) -> str | None:
@@ -213,9 +232,10 @@ def _map_num(body: dict[str, Any]) -> int:
     return 1
 
 
-def observed_direction(body: dict[str, Any]) -> str | None:
+def observed_direction(body: dict[str, Any], *, single_map: bool = False) -> str | None:
     """Classify a sequence from TSB's pixel-space ``raytexuv`` trace."""
     points: list[tuple[float, float]] = []
+    maps: set[str] = set()
     for frame in body.get("sequence_info") or []:
         metrics = frame.get("gun_metrics") if isinstance(frame, dict) else None
         uv = metrics.get("raytexuv") if isinstance(metrics, dict) else None
@@ -226,6 +246,12 @@ def observed_direction(body: dict[str, Any]) -> str | None:
         except (TypeError, ValueError):
             continue
         if all(math.isfinite(value) for value in point):
+            map_num = metrics.get("raytexmapnum")
+            if single_map and map_num is not None:
+                maps.add(str(map_num))
+                if len(maps) > 1:
+                    # The same UV axes do not describe motion across separate textures.
+                    return None
             points.append(point)
     if len(points) < 2:
         return None
@@ -240,6 +266,16 @@ def observed_direction(body: dict[str, Any]) -> str | None:
     if y_travel >= x_travel * 1.5:
         return "vertical"
     return "diagonal" if path_length and displacement / path_length >= 0.5 else "curved_irregular"
+
+
+def _compare_directions(observed: str | None, expected: str | None) -> DirectionDecision:
+    if expected is None:
+        return DirectionDecision("unavailable", observed_direction=observed, reason_code="direction_reference_unavailable")
+    if observed is None:
+        return DirectionDecision("unavailable", expected_direction=expected, reason_code="direction_trace_unavailable")
+    if observed != expected:
+        return DirectionDecision("deviation", observed, expected, "direction_deviation")
+    return DirectionDecision("ok", observed, expected)
 
 
 class SequenceAnalysisEngine:
@@ -376,26 +412,40 @@ class SequenceAnalysisEngine:
 
     def decide(self, request: AnalyzeSequenceRequest, store: SequenceStore) -> SequenceDecision:
         """게이트(도막 진행 문장) 전의 순서·방향 판정. 공개 경로는 `evaluate`로 이 판정에 게이트를 씌운다."""
-        if _zone_id(request.model_dump(mode="json")) is None:
-            return SequenceDecision(EngineFeedback(analysis_status="not_available", reason_code="zone_unresolved"), None)
-        bodies = store.session_bodies_through(request.session_id, request.sequence_id)
-        context = self._context(request.model_dump(mode="json"))
+        body = request.model_dump(mode="json")
+        actual = observed_direction(body, single_map=True)
+        if _zone_id(body) is None:
+            return SequenceDecision(
+                EngineFeedback(analysis_status="not_available", reason_code="zone_unresolved"), None,
+                direction_feedback=DirectionDecision("unavailable", observed_direction=actual, reason_code="zone_unresolved"),
+            )
+        context = self._context(body)
         if context is None:
-            return SequenceDecision(EngineFeedback(analysis_status="not_available", reason_code="sequence_reference_context_unavailable"), None)
+            return SequenceDecision(
+                EngineFeedback(analysis_status="not_available", reason_code="sequence_reference_context_unavailable"),
+                None, direction_feedback=_compare_directions(actual, None),
+            )
         profile = self._profile(*context)
-        if profile is None or not self._flow(profile):
-            return SequenceDecision(EngineFeedback(analysis_status="not_available", reason_code="sequence_reference_unavailable"), None)
+        if profile is None:
+            return SequenceDecision(
+                EngineFeedback(analysis_status="not_available", reason_code="sequence_reference_unavailable"),
+                None, direction_feedback=_compare_directions(actual, None),
+            )
+        expected = self._expected(profile, request.zone_id, _map_num(body))
+        direction_feedback = _compare_directions(actual, expected)
+        flow = self._flow(profile)
+        if not flow:
+            return SequenceDecision(
+                EngineFeedback(analysis_status="not_available", reason_code="sequence_reference_unavailable"),
+                None, direction_feedback=direction_feedback,
+            )
         visits: list[str] = []
-        for body in bodies:
-            zone = _zone_id(body)
+        for stored in store.session_bodies_through(request.session_id, request.sequence_id):
+            zone = _zone_id(stored)
             if zone is not None and (not visits or visits[-1] != zone):
                 visits.append(zone)
-        flow = self._flow(profile)
         references = expert_reference_flows(profile)
         order_reason = self._visit_decisions(visits, flow, references)[-1] if visits else None
-        expected = self._expected(profile, request.zone_id, _map_num(request.model_dump(mode="json")))
-        actual = observed_direction(request.model_dump(mode="json"))
-        direction_error = expected is not None and actual is not None and expected != actual
         if order_reason is not None:
             # 판정은 권장 순서, 추천은 지금 위치에서의 전문가 전이(recommend_next).
             next_zone = recommend_next(request.zone_id, set(visits), self._transitions(profile), flow)
@@ -403,23 +453,28 @@ class SequenceAnalysisEngine:
                 f"권장 순서 이탈. 현재 위치의 다음 권장 {next_zone}구역."
                 if next_zone else "전문가 권장 Zone 순서 확인 바람."
             )
-            return SequenceDecision(
-                EngineFeedback(analysis_status="available", reason_code=order_reason),
-                text,
-                "sequence_order_deviation",
-            )
-        if direction_error:
+        elif direction_feedback.status == "deviation":
+            assert expected is not None and actual is not None
             direction = f"{request.zone_id}구역: {DIRECTION_LABELS.get(expected, expected)} 방향으로 도장하세요."
             return SequenceDecision(
                 EngineFeedback(analysis_status="available", reason_code="direction_deviation"),
                 _brief_direction(direction),
                 "direction_deviation",
                 direction_guide=direction,
-                directions=(str(expected), str(actual)),
+                directions=(expected, actual),
+                direction_feedback=direction_feedback,
             )
-        next_zone = flow[flow.index(request.zone_id) + 1] if request.zone_id in flow and flow.index(request.zone_id) + 1 < len(flow) else None
-        text = f"순서 적정. 다음 권장 {next_zone}구역." if next_zone else "순서 적정."
-        return SequenceDecision(EngineFeedback(analysis_status="available", reason_code=None), text)
+        else:
+            next_zone = flow[flow.index(request.zone_id) + 1] if request.zone_id in flow and flow.index(request.zone_id) + 1 < len(flow) else None
+            text = f"순서 적정. 다음 권장 {next_zone}구역." if next_zone else "순서 적정."
+        recommended_zone = next_zone if request.process_type == "blasting" else None
+        return SequenceDecision(
+            EngineFeedback(analysis_status="available", reason_code=order_reason), text,
+            anomaly_type="sequence_order_deviation" if order_reason else None,
+            direction_feedback=direction_feedback,
+            recommended_zone_id=recommended_zone,
+            recommended_map_num=_recommended_map(profile, recommended_zone) if recommended_zone is not None else None,
+        )
 
     def report_bodies(self, bodies: Iterable[dict[str, Any]], *, scenario_id: str) -> dict[str, Any]:
         items = list(bodies)

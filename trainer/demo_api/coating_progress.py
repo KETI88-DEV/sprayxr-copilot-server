@@ -514,10 +514,12 @@ class CoatingProgressEngine:
         return None if assessment is None else coating_assessment.zone_row(map_num, zone_id, assessment)
 
     @staticmethod
-    def _next_zone(profile: dict[str, Any], map_num: int, zone_id: str, visited: Iterable[str] = ()) -> str | None:
+    def _next_zone(
+        profile: dict[str, Any], map_num: int, zone_id: str, visited: Iterable[str] = (),
+    ) -> tuple[str | None, int | None]:
         """전문가 순서에서 지금 구역 뒤의, 이번 세션에 아직 칠하지 않은 첫 구역(뒤에 없으면 앞에서 찾는다).
 
-        이미 칠한 구역을 다음으로 권하면 안 된다(2026-11-24 현장 피드백). 모두 칠했으면 None.
+        추천 면은 해당 순서 항목에 명시된 번호를 사용한다. 모두 칠했으면 (None, None).
         """
         done = {str(zone) for zone in visited} | {zone_id}
         for candidate in profile["aggregate"].get("macro_orders", []):
@@ -527,8 +529,13 @@ class CoatingProgressEngine:
             for index, item in enumerate(order):
                 if int(item.get("map_num", 1)) == map_num and str(item.get("zone_id")) == zone_id:
                     later = order[index + 1:] + order[:index]
-                    return next((str(step.get("zone_id")) for step in later if str(step.get("zone_id")) not in done), None)
-        return None
+                    target = next((step for step in later if str(step.get("zone_id")) not in done), None)
+                    if target is None:
+                        return None, None
+                    number = str(target.get("map_num", ""))
+                    target_map = int(number) if number.isdecimal() and int(number) > 0 else None
+                    return str(target.get("zone_id")), target_map
+        return None, None
 
     def evaluate_replay(
         self,
@@ -713,16 +720,22 @@ class CoatingProgressEngine:
             completion_percent = assessment["completion_percent"]
             status = assessment["gate_status"]
             row = coating_assessment.zone_row(map_num, request.zone_id, assessment)
-            overpaint_action = "잠시 분사를 멈추고 도막 분포를 확인한 뒤 부족한 구간만 보완하세요."
+            overpaint_action = (
+                "잠시 분사를 멈추고 도막 분포를 확인한 뒤 부족한 구간만 보완하세요."
+                if assessment["overpaint_percent"] >= coating_assessment.OVERPAINT_PAUSE_PERCENT
+                else "국부 과도막을 확인하고 부족한 구간만 보완하세요."
+            )
+            next_zone_id = next_map_num = None
             if status == "overpaint_risk":
                 recommendation = "stop_current_zone"
-                next_zone_id = None
                 # 같은 시퀀스의 과도막 알림(SSE)과 숫자가 같도록 행의 값을 적는다.
                 message = (f"{request.zone_id}구역 칠한 곳 평균 {row['thickness_um']:.0f}µm(상한 초과·과도막), "
                            f"진행률 {completion_percent:.1f}%. {overpaint_action}")
             elif status == "complete":
                 recommendation = "move_next_zone"
-                next_zone_id = self._next_zone(profile, map_num, request.zone_id, self._visited.get(session_key, ()))
+                next_zone_id, next_map_num = self._next_zone(
+                    profile, map_num, request.zone_id, self._visited.get(session_key, ()),
+                )
                 message = f"{request.zone_id}구역 진행률 {coating_assessment.GATE_COMPLETION_PERCENT:g}% 이상 충족"
                 if assessment["grade"] == "above":
                     # 과도막도 완료다. 더 칠하면 더 두꺼워질 뿐이라 다음 구역으로 보낸다(2026-11-24 사용자 결정).
@@ -733,7 +746,6 @@ class CoatingProgressEngine:
                     message += f" {next_zone_id}구역으로 이동하세요."
             else:
                 recommendation = "continue_current_zone"
-                next_zone_id = None
                 message = (f"{request.zone_id}구역 진행률 {completion_percent:.1f}%. "
                            "도막 분포 확인 후 보완하세요.")
                 if assessment["overpaint_percent"] > 0:
@@ -765,8 +777,11 @@ class CoatingProgressEngine:
                 completion_percent=completion_percent,
                 coverage_percent=coverage_percent,
                 normal_band_percent=assessment["normal_band_percent"],
+                underpaint_percent=assessment["underpaint_percent"],
+                unpainted_percent=assessment["unpainted_percent"],
                 overpaint_percent=assessment["overpaint_percent"],
                 next_zone_id=next_zone_id,
+                next_map_num=next_map_num,
                 message=message,
                 reason=None,
             )

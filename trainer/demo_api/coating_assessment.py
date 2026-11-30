@@ -59,6 +59,8 @@ from trainer.zone_engine.errors import EngineError
 DEFAULT_TARGET_UM: Final = 160.0
 DEFAULT_MAX_UM: Final = 200.0
 GATE_COMPLETION_PERCENT: Final = 85.0
+# 작업을 잠시 멈추라는 안내에만 쓰는 공식 Zone 전체 면적의 기준이다.
+OVERPAINT_PAUSE_PERCENT: Final = 5.0
 # 호출 지점이 zone_engine을 직접 읽지 않게 다시 내보낸다.
 SIX_BAND_KEYS: Final = numerical.SIX_BAND_KEYS
 STATUS_BY_GRADE: Final = {"below": "under_app", "normal": "normal", "above": "over_app"}
@@ -243,6 +245,8 @@ def assess_zone(
         "unpainted_fraction": quality["unpainted_fraction"],
         "six_band_counts": bands,
         "coverage_percent": coverage_percent,
+        "unpainted_percent": 100.0 * (zone_pixel_count - quality["painted_pixel_count"]) / zone_pixel_count,
+        "underpaint_percent": 100.0 * sum(counts[:2]) / zone_pixel_count,
         "normal_band_percent": 100.0 * counts[2] / zone_pixel_count,
         "overpaint_percent": 100.0 * sum(counts[3:]) / zone_pixel_count,
         "completion_percent": completion_percent,
