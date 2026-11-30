@@ -1,0 +1,12 @@
+{
+  "id": 463150874,
+  "tag_name": "v3.15.22",
+  "html_url": "https://github.com/KETI88-DEV/sprayxr-copilot-server/releases/tag/v3.15.22",
+  "published_at": "2026-11-30T09:33:32Z",
+  "source_main_commit": "319e0fee51e485bbf682d8abef5d35b8d93323e4",
+  "release_commit": "80bb05f87a010345d69a564a098dec7058fadc62",
+  "release_tree": "536dde3118c7fbaa3f3c671b5ccae1a62b1355f1",
+  "is_latest": true,
+  "import_verification": "operator-prechecked tree; exact hash matched before publication",
+  "run_url": "https://github.com/KETI88-DEV/sprayxr-copilot-server/actions/runs/46391632206"
+}
