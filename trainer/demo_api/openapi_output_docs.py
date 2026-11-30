@@ -23,6 +23,12 @@ _PAYLOADS = {
     ("post", "/api/v1/users"): UserProfile,
     ("get", "/api/v1/users/{user_id}"): UserProfile,
 }
+_GUIDE_METRICS = {
+    "speed": ("속도", "`slow` 느림, `ok` 적정, `fast` 빠름"),
+    "distance": ("이격거리", "`near` 가까움, `ok` 적정, `far` 멂"),
+}
+_GUIDE_GROUPS = {"guide", "speed_distance_feedback"}
+_GUIDE_STATUS_PATHS = {f"data.{group}.{metric}.status" for group in _GUIDE_GROUPS for metric in _GUIDE_METRICS}
 _MEANINGS = {
     "status": "처리 또는 판정 상태입니다. 아래 허용값과 해당 영역의 사유를 함께 확인합니다.",
     "code": "응답 처리 코드입니다. v1 JSON 봉투에서는 HTTP 상태 코드와 함께 확인합니다.",
@@ -66,7 +72,8 @@ _MEANINGS = {
     "coating_feedback": "현재 도막 평가입니다. 미평가 시 상태·사유를 확인하고 수치를 추정하지 않습니다.",
     "sequence_feedback": "현재 시퀀스의 순서·방향 분석 가능 상태입니다.",
     "text_guide": "이번 분사에 대한 한 줄 행동 안내입니다. 진행률이나 도막 수치는 구조화된 분석 필드에서 확인합니다. 안내가 없으면 null입니다.",
-    "speed_distance_feedback": "도막 조절 안내와 독립적인 전문가 기준 속도·이격거리 판정입니다. 판정에만 사용하고 행동 안내는 guide를 확인합니다.",
+    "guide": "도막 조절 후보와의 우선순위를 반영한 행동 안내입니다. speed와 distance의 제공 여부는 각각 확인합니다.",
+    "speed_distance_feedback": "도막 조절 우선순위를 적용하기 전의 전문가 기준 속도·이격거리 판정입니다. 화면의 비교 상태에 사용합니다. 이전 저장 결과에 이 필드가 없으면 객체 전체가 null입니다.",
     "direction_feedback": "작업 순서 판정과 독립적인 도포 방향 비교입니다. 실제 방향과 기준 방향, 상태 및 사유를 반환합니다.",
     "observed_direction": "이번 분사에서 측정한 도포 방향입니다. 수평(horizontal), 수직(vertical), 대각선(diagonal), 비정형(curved_irregular), 정지(stationary)로 구분합니다.",
     "expected_direction": "현재 구역의 전문가 기준 도포 방향입니다. 등록된 기준이 없으면 null입니다.",
@@ -158,6 +165,35 @@ def _enum_values(node: dict[str, Any], components: dict[str, Any]) -> list[Any]:
 
 
 def _meaning(path: str, name: str, node: dict[str, Any]) -> str:
+    parts = path.split(".")
+    if len(parts) >= 3 and parts[0] == "data" and parts[1] in _GUIDE_GROUPS and parts[2] in _GUIDE_METRICS:
+        is_guide = parts[1] == "guide"
+        label, statuses = _GUIDE_METRICS[parts[2]]
+        if len(parts) == 3:
+            return f"{label} 행동 안내입니다." if is_guide else f"{label}의 전문가 기준 비교 결과입니다."
+        if name == "status":
+            unavailable = "미판정 또는 안내 보류" if is_guide else "미판정"
+            return f"{label} 상태입니다. {statuses} 중 하나를 반환하며, {unavailable} 시 `null`입니다."
+        if name == "available":
+            purpose = "행동 안내" if is_guide else "비교 결과"
+            return f"`true`이면 {label} {purpose}를 사용할 수 있습니다. `false`이면 `status`는 `null`이며 `reason`에서 사유를 확인합니다."
+        if name == "reason":
+            explanation = (
+                "`reference_unavailable`은 해당 공정·학습모드의 전문가 프로필이나 구역 기준을 사용할 수 없음을 뜻합니다. "
+                "공정·모드를 식별할 수 없으면 `reference_context_unavailable`, 등록된 기준이 유효하지 않으면 `reference_invalid`, "
+                "측정값이 없으면 `metric_unavailable`, 단위가 유효하지 않으면 `invalid_units`입니다. 사용 가능하면 `null`입니다."
+            )
+            if is_guide:
+                explanation += " `coating_adjustment_priority`는 도막 조절 안내를 우선해 이 행동 안내를 보류했다는 뜻입니다. 비교 판정은 `speed_distance_feedback`에 남습니다."
+            return explanation
+        if name == "message":
+            return f"작업자에게 표시할 {label} 안내 문구입니다. 미판정 또는 안내 보류 시 `null`입니다."
+    if path == "data.coating_progress.reason":
+        return "현재 구역의 도막 진행률을 판정하지 못한 사유입니다. `reference_unavailable`은 도막 평가에 사용할 프로필 또는 구역이 없음을, `coating_reference_unavailable`은 해당 구역의 도막 기준 자료가 부족함을 뜻합니다."
+    if path == "data.coating_feedback.reason_code":
+        return "도막 분석을 제공하지 못한 사유입니다. `reference_unavailable`은 도막 평가에 사용할 프로필 또는 구역을 찾지 못했음을 뜻합니다. 저장 전용 API에서는 `coating_engine_pending_integration`을 반환합니다. 분석 가능 여부는 `analysis_status`에서 확인합니다."
+    if path == "data.recommended_zone.map_num":
+        return "권장 구역이 있는 텍스처 면 번호입니다. 면을 확인할 수 없으면 `null`이며 함께 반환된 `zone_id`를 사용할 수 있습니다."
     expert = ".expert_comparison." in path or name == "expert_completion_percent"
     if expert:
         measures = {
@@ -199,7 +235,7 @@ def _field_lines(node: dict[str, Any], components: dict[str, Any], path: str = "
         child_schema = _resolve(child, components)
         description = " ".join(_meaning(child_path, name, child_schema).split())
         values = _enum_values(child, components)
-        if values:
+        if values and child_path not in _GUIDE_STATUS_PATHS:
             description += " 허용값: " + ", ".join(f"`{value}`" for value in values) + "."
         presence = "필수 키" if name in required else "생략 가능"
         indent = "  " if path else ""
@@ -299,6 +335,11 @@ def _response_example(path: str, node: dict[str, Any], components: dict[str, Any
     for item in data.get("guide", {}).values():
         if isinstance(item, dict):
             item["reason"] = "reference_unavailable"
+    if path == "/api/v1/copilot/analyze-sequence":
+        data["speed_distance_feedback"] = {
+            metric: {key: value for key, value in item.items() if key != "message"}
+            for metric, item in data["guide"].items()
+        }
     if isinstance(data.get("coating_progress"), dict):
         data["coating_progress"]["reason"] = "coating_reference_unavailable"
     return example

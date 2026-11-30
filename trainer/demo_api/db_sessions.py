@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
 from trainer.demo_api.db_origin import ORIGINS, normalize_origin, origin_control, origin_expression, preserve_origin_links
-from trainer.demo_api.db_provenance import record_provenance, provenance_meta
+from trainer.demo_api.db_provenance import load_training_sites, record_provenance, provenance_meta, training_site_label
 from trainer.demo_api.db_report_status import PROCESSING_FIELDS, report_progress
 
 
@@ -225,9 +225,12 @@ def render_session_list(conn: sqlite3.Connection, *, q: str = "", state: str = "
     page = min(page, pages)
     cards = "".join(_kpi(key, label, counts[key]) for key, label in (("sessions", "전체 훈련 세션"), ("unfinished", "미종료 세션"), ("ended", "훈련 종료")))
     tabs = "".join(f'<a class="{"active" if key == state else ""}" href="{_url("/admin/sessions",q=q,state=key,limit=limit)}">{label}</a>' for key, label in (("all", "전체"), ("unfinished", "미종료"), ("ended", "훈련 종료")))
+    sites = load_training_sites()
     items = []
     for row in rows:
         provenance = record_provenance(conn, "sessions", row)
+        site = training_site_label(provenance, sites)
+        site_markup = f'<small>접속처 <b>{_e(site)}</b></small>' if site is not None else ""
         ended = row["stage"] == "ended"
         stamp = f'<span class="session-ended-at">{_time(row["ended_at"])}</span>' if ended else '<small>현재 접속 여부와 무관한 저장 상태</small>'
         report_kind, report_label = _report_state(row["latest_report_status"])
@@ -236,7 +239,7 @@ def render_session_list(conn: sqlite3.Connection, *, q: str = "", state: str = "
         report_badge = f'<span class="session-report-badge {report_kind}">리포트 {_e(report_label)}</span>' if row["report_count"] else '<small>리포트 기록 없음</small>'
         items.append(f'''<a class="session-item {"ended" if ended else "unfinished"}" href="{_url("/admin/sessions/view",session_id=row["session_id"])}">
             <div><strong>{_e(row['session_id'])}</strong><div class="session-counts">저장 시퀀스 {row['sequence_count']:,} · 질문 {row['query_count']:,}</div><small>시퀀스 호출 {row['call_sequence_count']:,} · 쿼리 호출 {row['call_query_count']:,} (수집 이후)</small><small>전체 실제 호출 {row['call_count']:,}건 · 수집 이후</small></div>
-            <div><strong>{_e(row['worker'])}</strong><small>{_e(row['user_id'] or '작업자 ID 미기록')}</small><small>{_e(_mode(row['scenario_id']))} · {ORIGINS[row['creation_origin']]}</small><small>생성 호출 {_e(provenance['caller_label'])} · IP {_e(provenance['client_ip'])}</small></div>
+            <div><strong>{_e(row['worker'])}</strong><small>{_e(row['user_id'] or '작업자 ID 미기록')}</small><small>{_e(_mode(row['scenario_id']))} · {ORIGINS[row['creation_origin']]}</small>{site_markup}<small>생성 호출 {_e(provenance['caller_label'])} · IP {_e(provenance['client_ip'])}</small></div>
             <div><span class="session-state">{_STAGES[row['stage']]}</span>{stamp}{report_badge}</div>
             <div><small>훈련 시작 {_time(row['started_at'])}</small><small>마지막 활동 {_time(row['last_at'])}</small></div></a>''')
     empty = "조건에 맞는 세션이 없습니다." if q or state != "all" else "아직 등록된 훈련 세션이 없습니다."
@@ -403,9 +406,11 @@ def render_session_detail(conn: sqlite3.Connection, session_id: str, *, kind: st
         ordering = f'julianday(received_at) IS NULL,julianday(received_at) {direction},id {direction}' if "received_at" in call_cols else f"id {direction}"
         calls = conn.execute(f"SELECT {projection} FROM api_calls" + call_where + f" ORDER BY {ordering} LIMIT ? OFFSET ?", [*call_params, _CALL_PAGE_SIZE, offset]).fetchall()
     legacy = conn.execute("SELECT * FROM (" + legacy_sql + ")" + legacy_where + f" ORDER BY julianday(at) IS NULL,julianday(at) {direction},event_key {direction} LIMIT ? OFFSET ?", [*legacy_params, _CALL_PAGE_SIZE, offset]).fetchall()
+    sites = load_training_sites()
     call_items = []
     for call in calls:
         provenance = record_provenance(conn, "api_calls", call)
+        site = training_site_label(provenance, sites)
         elapsed = f" · {call['duration_ms']:g} ms" if isinstance(call["duration_ms"], (int, float)) else ""
         summary = _KINDS.get(call["category"], "기타") + elapsed
         if call["sequence_id"]:
@@ -415,6 +420,8 @@ def render_session_detail(conn: sqlite3.Connection, session_id: str, *, kind: st
         if call["source"] == "test":
             summary += " · 테스트"
         summary += " · " + provenance['caller_label'] + " · IP " + provenance['client_ip']
+        if site is not None:
+            summary += " · " + site
         call_items.append(_event_button(session_id, f"call:{call['id']}", call["received_at"], f"{call['method'] or ''} {call['path'] or '경로 미기록'}", summary, "실제 호출", call["status_code"]))
     legacy_items = [_event_button(session_id, event["event_key"], event["at"], _KINDS.get(event["category"], "저장 기록"), event["summary"], "기존 저장 기록") for event in legacy]
     if not call_items:
@@ -435,6 +442,9 @@ def render_session_detail(conn: sqlite3.Connection, session_id: str, *, kind: st
                 ("목표 도막 두께", f"{row['target_thickness_um']:g} μm{' (기본값)' if row['target_basis'] == 'default_target' else ''}" if isinstance(row["target_thickness_um"], (int, float)) else "미기록"))
     provenance = record_provenance(conn, "sessions", row)
     metadata += (("생성 호출 채널", provenance['caller_label']), ("생성 호출 IP", provenance['client_ip']))
+    site = training_site_label(provenance, sites)
+    if site is not None:
+        metadata += (("생성 호출 접속처", site),)
     meta_html = "".join(f'<div><dt>{label}</dt><dd>{_e(value)}</dd></div>' for label, value in metadata)
     tabs = "".join(f'<a class="{"active" if key == kind else ""}" href="{_url("/admin/sessions/view",session_id=session_id,kind=key,q=q,outcome=outcome,order=order)}">{label}</a>' for key, label in _KINDS.items())
     outcome_tabs = "".join(f'<a class="{"active" if key == outcome else ""}" href="{_url("/admin/sessions/view",session_id=session_id,kind=kind,q=q,outcome=key,order=order)}">{label}</a>' for key, label in (("all", "모든 응답"), ("errors", "HTTP 오류만")))
